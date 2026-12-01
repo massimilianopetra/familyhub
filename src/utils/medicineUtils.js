@@ -50,11 +50,11 @@ export function dailyConsumption(m) {
 // a oggi (incluso), secondo lo stesso ancoraggio usato da nextDoseDate:
 // start_date + multipli di dose_interval_days. Conta le date esatte di
 // assunzione, non una frazione di giorno per giorno.
-function dosesTakenSinceInterval(m, sinceStr) {
+function dosesTakenSinceInterval(m, sinceStr, untilStr) {
   const interval = doseInterval(m)
   const anchor = m.start_date || sinceStr
   if (!anchor || !sinceStr) return 0
-  const today = dateToStr(new Date())
+  const today = untilStr || dateToStr(new Date())
 
   const anchorToToday = daysBetween(anchor, today)
   if (anchorToToday < 0) return 0 // la terapia non è ancora iniziata
@@ -70,12 +70,12 @@ function dosesTakenSinceInterval(m, sinceStr) {
 // settimana": conta quante date tra sinceStr (escluso) e oggi (incluso),
 // non prima dell'inizio terapia, cadono in uno dei giorni della settimana
 // selezionati.
-function dosesTakenSinceWeekdays(m, sinceStr) {
+function dosesTakenSinceWeekdays(m, sinceStr, untilStr) {
   const days = weekdaySet(m)
   if (days.size === 0) return 0
   const anchor = m.start_date || sinceStr
   if (!anchor || !sinceStr) return 0
-  const today = dateToStr(new Date())
+  const today = untilStr || dateToStr(new Date())
   if (daysBetween(anchor, today) < 0) return 0 // la terapia non è ancora iniziata
 
   let cursor = new Date(sinceStr + 'T00:00:00')
@@ -94,9 +94,11 @@ function dosesTakenSinceWeekdays(m, sinceStr) {
   return count
 }
 
-function dosesTakenSince(m, sinceStr) {
+// untilStr (facoltativo, incluso) limita il conteggio a una data diversa da
+// oggi: serve alla sospensione, che fissa le scorte calcolate fino a ieri.
+function dosesTakenSince(m, sinceStr, untilStr) {
   if (isOccasionalSchedule(m)) return 0
-  return isWeekdaySchedule(m) ? dosesTakenSinceWeekdays(m, sinceStr) : dosesTakenSinceInterval(m, sinceStr)
+  return isWeekdaySchedule(m) ? dosesTakenSinceWeekdays(m, sinceStr, untilStr) : dosesTakenSinceInterval(m, sinceStr, untilStr)
 }
 
 // Scorte rimaste OGGI: quantità registrata in stock_as_of meno le dosi
@@ -109,6 +111,44 @@ export function currentStock(m) {
   const doses = dosesTakenSince(m, m.stock_as_of)
   const consumed = doses * Number(m.units_per_intake || 0)
   return Math.max(0, recorded - consumed)
+}
+
+// Ieri in formato YYYY-MM-DD
+function yesterdayStr() {
+  const d = new Date()
+  d.setDate(d.getDate() - 1)
+  return dateToStr(d)
+}
+
+// Campi da scrivere sul db per SOSPENDERE una terapia da oggi: la dose di
+// oggi non è considerata presa, quindi le scorte vengono fissate con le dosi
+// cadute fino a ieri compreso. Da qui in poi currentStock() restituisce
+// stock_units così com'è (terapia non attiva), senza scalare nulla.
+export function suspendFields(m) {
+  let stock = Number(m.stock_units || 0)
+  if (m.is_active) {
+    const doses = dosesTakenSince(m, m.stock_as_of, yesterdayStr())
+    stock = Math.max(0, stock - doses * Number(m.units_per_intake || 0))
+  }
+  const today = dateToStr(new Date())
+  return { is_active: false, suspended_at: today, stock_units: stock, stock_as_of: today }
+}
+
+// Campi da scrivere sul db per RIPRENDERE una terapia da oggi: le scorte
+// restano quelle fissate alla sospensione (± eventuali ricariche/correzioni
+// fatte nel frattempo) e stock_as_of diventa ieri, così lo scalo riparte
+// dalla dose di oggi compresa e le dosi del periodo di sospensione non
+// vengono scalate. Per lo schema "ogni N giorni" l'ancoraggio della
+// prossima dose (start_date) viene spostato a oggi: si riprende oggi e le
+// dosi successive cadono ogni N giorni da qui (se la terapia non era ancora
+// iniziata, la data di inizio futura resta com'è).
+export function resumeFields(m) {
+  const today = dateToStr(new Date())
+  const fields = { is_active: true, suspended_at: null, stock_as_of: yesterdayStr() }
+  if (!isWeekdaySchedule(m) && !isOccasionalSchedule(m) && (!m.start_date || m.start_date < today)) {
+    fields.start_date = today
+  }
+  return fields
 }
 
 // Scorte da mostrare all'utente: arrotondate all'unità intera per eccesso,

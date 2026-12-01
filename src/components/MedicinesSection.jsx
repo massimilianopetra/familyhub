@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../supabaseClient'
-import { dailyConsumption, daysRemaining, reorderDate, stockStatus, currentStock, displayStock, doseScheduleLabel, nextDoseStatus, lastDoseDate, WEEKDAY_NAMES, WEEKDAY_ORDER } from '../utils/medicineUtils'
+import { dailyConsumption, daysRemaining, reorderDate, stockStatus, currentStock, displayStock, doseScheduleLabel, nextDoseStatus, lastDoseDate, suspendFields, resumeFields, WEEKDAY_NAMES, WEEKDAY_ORDER } from '../utils/medicineUtils'
 import { saveCache, loadCache } from '../utils/offlineCache'
 
 const UNIT_OPTIONS = ['compresse', 'ml', 'bustine', 'gocce', 'fiale', 'capsule', 'dosi', 'iniezioni', 'cerotti', 'flaconi']
@@ -516,6 +516,59 @@ function ResetStockControl({ medicine, onReset }) {
   )
 }
 
+// ── Sospendi / riprendi terapia ──────────────────────────────────
+// Sospensione: da oggi (dose di oggi non presa), le scorte vengono fissate
+// con le dosi fino a ieri e smettono di scalare. Ripresa: da oggi (dose di
+// oggi compresa), lo scalo riparte senza contare il periodo di sospensione.
+function SuspendControl({ medicine, onChanged }) {
+  const [confirming, setConfirming] = useState(false)
+  const [saving,     setSaving]     = useState(false)
+  const [error,      setError]      = useState('')
+  const suspending = medicine.is_active
+
+  async function confirm() {
+    setSaving(true)
+    setError('')
+    const fields = suspending ? suspendFields(medicine) : resumeFields(medicine)
+    const { error: err } = await supabase.from('medicines').update(fields).eq('id', medicine.id)
+    setSaving(false)
+    if (err) { setError('Errore: ' + err.message); return }
+    onChanged(medicine.id, fields)
+    setConfirming(false)
+  }
+
+  const color = suspending ? '#f87171' : '#4ade80'
+
+  if (!confirming) {
+    return (
+      <button onClick={() => setConfirming(true)}
+        style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '6px', color, padding: '5px 10px', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer' }}>
+        {suspending ? '⏸ Sospendi' : '▶ Riprendi'}
+      </button>
+    )
+  }
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', width: '100%' }}>
+      <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+        {suspending
+          ? 'Sospendere da oggi? La dose di oggi non viene scalata e le scorte restano ferme finché non riprendi.'
+          : 'Riprendere da oggi? Le scorte ricominciano a scalare dalla dose di oggi compresa.'}
+      </div>
+      <div style={{ display: 'flex', gap: '6px' }}>
+        <button onClick={confirm} disabled={saving}
+          style={{ background: suspending ? '#7f1d1d' : '#166534', border: 'none', borderRadius: '6px', color: '#fff', padding: '5px 10px', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer', opacity: saving ? 0.7 : 1 }}>
+          {saving ? '…' : suspending ? 'Sì, sospendi' : 'Sì, riprendi'}
+        </button>
+        <button onClick={() => { setConfirming(false); setError('') }}
+          style={{ background: 'none', border: 'none', color: '#64748b', padding: '5px 6px', fontSize: '0.75rem', cursor: 'pointer' }}>
+          Annulla
+        </button>
+      </div>
+      {error && <div style={{ fontSize: '0.75rem', color: '#ef4444' }}>{error}</div>}
+    </div>
+  )
+}
+
 // ── Ultima assunzione (calcolata dalla posologia, non salvata) ───
 function LastDoseControl({ medicine }) {
   const [open, setOpen] = useState(false)
@@ -541,7 +594,7 @@ function LastDoseControl({ medicine }) {
 }
 
 // ── Card singola terapia ─────────────────────────────────────────
-function MedicineCard({ medicine, isOwner, onEdit, onRestocked, onConsumed, onReset }) {
+function MedicineCard({ medicine, isOwner, onEdit, onRestocked, onConsumed, onReset, onSuspendChanged }) {
   const status = stockStatus(medicine)
   const dc = dailyConsumption(medicine)
   const dr = daysRemaining(medicine)
@@ -568,7 +621,7 @@ function MedicineCard({ medicine, isOwner, onEdit, onRestocked, onConsumed, onRe
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
         <span style={{ fontSize: '0.7rem', fontWeight: '700', color: status.color, background: `${status.color}22`, borderRadius: '20px', padding: '3px 10px' }}>
-          {status.label}
+          {status.label}{!medicine.is_active && medicine.suspended_at && ` dal ${fmtDate(medicine.suspended_at)}`}
         </span>
         {!isOwner && (
           <span style={{ backgroundColor: '#334155', color: '#94a3b8', borderRadius: '20px', padding: '2px 8px', fontSize: '0.68rem', fontWeight: '600', whiteSpace: 'nowrap' }}>
@@ -600,6 +653,7 @@ function MedicineCard({ medicine, isOwner, onEdit, onRestocked, onConsumed, onRe
           <RestockControl medicine={medicine} onRestocked={onRestocked} />
           <ConsumeStockControl medicine={medicine} onConsumed={onConsumed} />
           <ResetStockControl medicine={medicine} onReset={onReset} />
+          <SuspendControl medicine={medicine} onChanged={onSuspendChanged} />
         </div>
       )}
     </div>
@@ -646,6 +700,10 @@ export default function MedicinesSection({ session }) {
 
   function applyRestock(id, newStock, asOf) {
     setMedicines(prev => prev.map(m => m.id === id ? { ...m, stock_units: newStock, stock_as_of: asOf } : m))
+  }
+
+  function applyFields(id, fields) {
+    setMedicines(prev => prev.map(m => m.id === id ? { ...m, ...fields } : m))
   }
 
   const visibleMedicines = onlyMine ? medicines.filter(m => m.user_id === currentUserId) : medicines
@@ -734,6 +792,7 @@ export default function MedicinesSection({ session }) {
                 onRestocked={applyRestock}
                 onConsumed={applyRestock}
                 onReset={applyRestock}
+                onSuspendChanged={applyFields}
               />
             ))}
           </div>
