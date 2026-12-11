@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from 'react'
 import { supabase } from '../supabaseClient'
 import { generateMonthShifts, generateRangeShifts } from '../utils/workShift'
 import { EVENT_TYPES, getEventType } from '../utils/eventTypes'
+import { getPaymentType } from '../utils/paymentTypes'
 import { saveCache, loadCache } from '../utils/offlineCache'
 
 // "Turni Rosy" è una funzionalità fatta su misura per una singola famiglia
@@ -192,6 +193,107 @@ function EventCard({ event, detailed, isOwner, onEdit, onToggleComplete }) {
       {detailed && event.description && (
         <span style={{ fontSize:'0.78rem', color:'#64748b', marginTop:'2px' }}>{event.description}</span>
       )}
+    </div>
+  )
+}
+
+// ── Pagamenti effettuati ───────────────────────────────────────
+// Le righe di `payments` con is_paid = true compaiono nel giorno del loro
+// paid_at, con un aspetto "ricevuta" (oro, bordo tratteggiato, 🧾) per non
+// confonderle con gli eventi. Sono sola lettura: un click apre il dettaglio,
+// la modifica resta nella sezione Pagamenti.
+const PAY_COLOR = '#fbbf24'
+
+function fmtEuro(n) {
+  return Number(n).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function isPaymentOnDay(p, day) {
+  return isSameDay(new Date(p.paid_at + 'T00:00:00'), day)
+}
+
+function signedAmount(p) {
+  const { id, color } = getPaymentType(p.type)
+  return <span style={{ color, fontWeight:'800', whiteSpace:'nowrap' }}>{id === 'entrata' ? '+' : '−'}€ {fmtEuro(p.amount)}</span>
+}
+
+function PaymentChip({ payment, onOpen }) {
+  return (
+    <div onClick={e => { e.stopPropagation(); onOpen(payment) }} title={payment.title}
+      style={{ background:`repeating-linear-gradient(135deg, ${PAY_COLOR}14 0 6px, ${PAY_COLOR}08 6px 12px)`,
+        border:`1px dashed ${PAY_COLOR}`, borderRadius:'4px', padding:'1px 5px', fontSize:'0.65rem',
+        color:PAY_COLOR, fontWeight:'600', lineHeight:'1.6', display:'flex', alignItems:'center', gap:'3px', overflow:'hidden', cursor:'pointer' }}>
+      <span style={{ flexShrink:0 }}>🧾</span>
+      <span style={{ overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', flex:1 }}>{payment.title}</span>
+    </div>
+  )
+}
+
+function PaymentChipMobile({ count }) {
+  return (
+    <div style={{ background:PAY_COLOR+'22', border:`1px dashed ${PAY_COLOR}`, borderRadius:'3px', padding:'1px 2px',
+      fontSize:'0.6rem', color:PAY_COLOR, fontWeight:'700', lineHeight:'1.4', textAlign:'center', width:'100%' }}>
+      🧾{count > 1 ? count : ''}
+    </div>
+  )
+}
+
+function PaymentCard({ payment, detailed, isOwner, onOpen }) {
+  const pt = getPaymentType(payment.type)
+  return (
+    <div onClick={e => { e.stopPropagation(); onOpen(payment) }}
+      style={{ background:`repeating-linear-gradient(135deg, ${PAY_COLOR}12 0 8px, ${PAY_COLOR}06 8px 16px)`,
+        border:`1px dashed ${PAY_COLOR}99`, borderLeft:`3px solid ${PAY_COLOR}`, borderRadius:'6px',
+        padding: detailed ? '10px 14px' : '4px 6px', display:'flex', flexDirection:'column', gap:'2px',
+        overflow:'hidden', cursor:'pointer', opacity: detailed && !isOwner ? 0.85 : 1 }}>
+      <span style={{ fontSize: detailed ? '0.95rem' : '0.72rem', fontWeight:'700', color:'#f1f5f9', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
+        🧾 {payment.title}
+      </span>
+      <span style={{ fontSize: detailed ? '0.9rem' : '0.7rem' }}>{signedAmount(payment)}</span>
+      {detailed && (
+        <span style={{ fontSize:'0.75rem', color: PAY_COLOR+'cc', fontWeight:'500' }}>
+          {pt.doneLabel} · {payment.category}{!isOwner && ' · 👤 Famiglia'}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function PaymentDetailModal({ payment, isOwner, onClose }) {
+  const pt = getPaymentType(payment.type)
+  const intervalLabel = { monthly: 'Mensile', quarterly: 'Trimestrale', yearly: 'Annuale' }
+  const rows = [
+    ['Tipo',        `${pt.emoji} ${pt.label}`],
+    ['Categoria',   payment.category],
+    [pt.dateLabel,  fmtDateFull(new Date(payment.paid_at + 'T00:00:00'))],
+    payment.due_date && ['Scadenza', fmtDateFull(new Date(payment.due_date + 'T00:00:00'))],
+    payment.is_recurring && ['Ricorrenza', intervalLabel[payment.recurrence_interval] ?? 'Sì'],
+    ['Inserito da', isOwner ? 'Te' : '👤 Famiglia'],
+    payment.notes && ['Note', payment.notes],
+  ].filter(Boolean)
+
+  return (
+    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.72)', zIndex:1000, display:'flex', alignItems:'center', justifyContent:'center', backdropFilter:'blur(5px)' }}
+      onClick={e => e.target === e.currentTarget && onClose()}>
+      <div style={{ background:'#1e293b', border:`1px dashed ${PAY_COLOR}`, borderTop:`4px solid ${PAY_COLOR}`, borderRadius:'16px', padding:'24px 20px', width:'90%', maxWidth:'340px', display:'flex', flexDirection:'column', gap:'14px', boxShadow:'0 24px 60px rgba(0,0,0,0.85)' }}>
+        <div style={{ fontSize:'0.72rem', color:PAY_COLOR, fontWeight:'700', letterSpacing:'1px', textTransform:'uppercase' }}>🧾 {pt.doneLabel}</div>
+        <div style={{ fontSize:'1.1rem', fontWeight:'700', color:'#f1f5f9' }}>{payment.title}</div>
+        <div style={{ fontSize:'1.6rem', textAlign:'center', padding:'6px 0', borderTop:'1px dashed #334155', borderBottom:'1px dashed #334155' }}>
+          {signedAmount(payment)}
+        </div>
+        <div style={{ display:'flex', flexDirection:'column', gap:'8px' }}>
+          {rows.map(([k, v]) => (
+            <div key={k} style={{ display:'flex', justifyContent:'space-between', gap:'12px', fontSize:'0.85rem' }}>
+              <span style={{ color:'#64748b' }}>{k}</span>
+              <span style={{ color:'#e2e8f0', textAlign:'right' }}>{v}</span>
+            </div>
+          ))}
+        </div>
+        <button onClick={onClose}
+          style={{ padding:'10px', borderRadius:'8px', border:'1px solid #334155', background:'#0f172a', color:'#94a3b8', cursor:'pointer', fontWeight:'600' }}>
+          Chiudi
+        </button>
+      </div>
     </div>
   )
 }
@@ -523,7 +625,7 @@ function EditEventModal({ event, onClose, onSaved, onDeleted }) {
 // ══════════════════════════════════════════════════════════════
 // VISTA MESE
 // ══════════════════════════════════════════════════════════════
-function MonthView({ year, month, shifts, showShifts, dbEvents, currentUserId, onDayClick, onEditEvent, isMobile }) {
+function MonthView({ year, month, shifts, showShifts, dbEvents, payments, currentUserId, onDayClick, onEditEvent, onOpenPayment, isMobile }) {
   const today = new Date()
 
   const cells = useMemo(() => {
@@ -534,6 +636,7 @@ function MonthView({ year, month, shifts, showShifts, dbEvents, currentUserId, o
 
   function shiftsForDay(day) { return shifts.filter(s => isSameDay(s.date, day)) }
   function eventsForDay(day) { return dbEvents.filter(e => isEventOnDay(e, day)) }
+  function paymentsForDay(day) { return payments.filter(p => isPaymentOnDay(p, day)) }
 
   return (
     <div style={{ display:'grid', gridTemplateColumns:'repeat(7, 1fr)', gap: isMobile ? '2px' : '4px' }}>
@@ -549,6 +652,7 @@ function MonthView({ year, month, shifts, showShifts, dbEvents, currentUserId, o
         const isToday   = isSameDay(day, today)
         const dayShifts = shiftsForDay(day)
         const dayEvents = eventsForDay(day)
+        const dayPays   = paymentsForDay(day)
         return (
           <div key={i} onClick={() => onDayClick(day)}
             style={{ backgroundColor: isToday ? '#0c2340' : '#1e293b',
@@ -575,6 +679,11 @@ function MonthView({ year, month, shifts, showShifts, dbEvents, currentUserId, o
                 ? <EventChipMobile key={e.id} event={e} />
                 : <EventChip key={e.id} event={e} isOwner={e.user_id===currentUserId} onEdit={onEditEvent} />
             ))}
+            {dayPays.length > 0 && (
+              isMobile
+                ? <PaymentChipMobile count={dayPays.length} />
+                : dayPays.map(p => <PaymentChip key={p.id} payment={p} onOpen={onOpenPayment} />)
+            )}
           </div>
         )
       })}
@@ -585,7 +694,7 @@ function MonthView({ year, month, shifts, showShifts, dbEvents, currentUserId, o
 // ══════════════════════════════════════════════════════════════
 // VISTA SETTIMANA
 // ══════════════════════════════════════════════════════════════
-function WeekView({ monday, shifts, showShifts, dbEvents, currentUserId, onDayClick, onEditEvent }) {
+function WeekView({ monday, shifts, showShifts, dbEvents, payments, currentUserId, onDayClick, onEditEvent, onOpenPayment }) {
   const today = new Date()
   const days  = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(monday); d.setDate(monday.getDate() + i); return d
@@ -593,6 +702,7 @@ function WeekView({ monday, shifts, showShifts, dbEvents, currentUserId, onDayCl
 
   function shiftsForDay(day) { return shifts.filter(s => isSameDay(s.date, day)) }
   function eventsForDay(day) { return dbEvents.filter(e => isEventOnDay(e, day)) }
+  function paymentsForDay(day) { return payments.filter(p => isPaymentOnDay(p, day)) }
 
   return (
     <div style={{ display:'grid', gridTemplateColumns:'repeat(7, 1fr)', gap:'4px' }}>
@@ -601,6 +711,7 @@ function WeekView({ monday, shifts, showShifts, dbEvents, currentUserId, onDayCl
         const isWeekend = i >= 5
         const dayShifts = shiftsForDay(day)
         const dayEvents = eventsForDay(day)
+        const dayPays   = paymentsForDay(day)
         return (
           <div key={i} onClick={() => onDayClick(day)}
             style={{ display:'flex', flexDirection:'column', gap:'4px', minWidth:0, cursor:'pointer' }}>
@@ -621,7 +732,8 @@ function WeekView({ monday, shifts, showShifts, dbEvents, currentUserId, onDayCl
             <div style={{ display:'flex', flexDirection:'column', gap:'4px', minHeight:'60px' }}>
               {showShifts && dayShifts.map((s,j) => <ShiftCard key={j} shift={s} detailed={false} />)}
               {dayEvents.map(e => <EventCard key={e.id} event={e} detailed={false} isOwner={e.user_id===currentUserId} onEdit={onEditEvent} />)}
-              {showShifts && dayShifts.length === 0 && dayEvents.length === 0 && (
+              {dayPays.map(p => <PaymentCard key={p.id} payment={p} detailed={false} isOwner={p.user_id===currentUserId} onOpen={onOpenPayment} />)}
+              {showShifts && dayShifts.length === 0 && dayEvents.length === 0 && dayPays.length === 0 && (
                 <div style={{ fontSize:'0.65rem', color:'#334155', textAlign:'center', paddingTop:'8px' }}>—</div>
               )}
             </div>
@@ -635,11 +747,13 @@ function WeekView({ monday, shifts, showShifts, dbEvents, currentUserId, onDayCl
 // ══════════════════════════════════════════════════════════════
 // VISTA GIORNO
 // ══════════════════════════════════════════════════════════════
-function DayView({ day, shifts, showShifts, dbEvents, currentUserId, onAddEvent, onEditEvent, onToggleComplete }) {
+function DayView({ day, shifts, showShifts, dbEvents, payments, currentUserId, onAddEvent, onEditEvent, onToggleComplete, onOpenPayment }) {
   const today     = new Date()
   const isToday   = isSameDay(day, today)
   const dayShifts = shifts.filter(s => isSameDay(s.date, day))
   const dayEvents = dbEvents.filter(e => isEventOnDay(e, day))
+  const dayPays   = payments.filter(p => isPaymentOnDay(p, day))
+  const daySaldo  = dayPays.reduce((s, p) => s + (p.type === 'entrata' ? 1 : -1) * Number(p.amount), 0)
 
   return (
     <div style={{ display:'flex', flexDirection:'column', gap:'16px' }}>
@@ -689,6 +803,20 @@ function DayView({ day, shifts, showShifts, dbEvents, currentUserId, onAddEvent,
           )
         }
       </div>
+
+      {dayPays.length > 0 && (
+        <div style={{ display:'flex', flexDirection:'column', gap:'10px' }}>
+          <div style={{ display:'flex', justifyContent:'space-between', alignItems:'baseline', gap:'8px' }}>
+            <span style={{ fontSize:'0.78rem', fontWeight:'700', color:PAY_COLOR, letterSpacing:'1px', textTransform:'uppercase' }}>
+              🧾 Pagamenti del giorno
+            </span>
+            <span style={{ fontSize:'0.82rem', fontWeight:'700', color: daySaldo >= 0 ? '#4ade80' : '#ef4444' }}>
+              {daySaldo >= 0 ? '+' : '−'}€ {fmtEuro(Math.abs(daySaldo))}
+            </span>
+          </div>
+          {dayPays.map(p => <PaymentCard key={p.id} payment={p} detailed={true} isOwner={p.user_id===currentUserId} onOpen={onOpenPayment} />)}
+        </div>
+      )}
     </div>
   )
 }
@@ -708,10 +836,23 @@ export default function CalendarSection({ session }) {
   const [offline,      setOffline]      = useState(false)
   const [addModal,     setAddModal]     = useState(null)
   const [editModal,    setEditModal]    = useState(null)
+  const [payments,     setPayments]     = useState([])
+  const [payModal,     setPayModal]     = useState(null)
 
   const currentUserId = session?.user?.id
 
-  useEffect(() => { fetchEvents() }, [])
+  useEffect(() => { fetchEvents(); fetchPayments() }, [])
+
+  // Pagamenti effettuati (spese pagate ed entrate incassate) mostrati nel
+  // giorno del loro paid_at. payments resta online-only come nel resto
+  // dell'app (niente cache IndexedDB): offline semplicemente non compaiono.
+  async function fetchPayments() {
+    const { data, error } = await supabase.from('payments')
+      .select('id, user_id, title, amount, category, type, paid_at, due_date, is_recurring, recurrence_interval, notes')
+      .eq('is_paid', true).not('paid_at', 'is', null)
+    if (error) { console.error('[Calendar] payments fetch error:', error); return }
+    setPayments(data ?? [])
+  }
 
   useEffect(() => {
     supabase.rpc('my_family_info').then(({ data, error }) => {
@@ -753,6 +894,10 @@ export default function CalendarSection({ session }) {
   const filteredEvents = useMemo(() =>
     onlyMyEvents ? dbEvents.filter(e => e.user_id === currentUserId) : dbEvents
   , [dbEvents, onlyMyEvents, currentUserId])
+
+  const filteredPayments = useMemo(() =>
+    onlyMyEvents ? payments.filter(p => p.user_id === currentUserId) : payments
+  , [payments, onlyMyEvents, currentUserId])
 
   const { shifts, title } = useMemo(() => {
     if (view === 'month') {
@@ -815,6 +960,8 @@ export default function CalendarSection({ session }) {
           shifts={shifts}
           showShifts={showShifts && isRosyFamily}
           dbEvents={filteredEvents}
+          payments={filteredPayments}
+          onOpenPayment={setPayModal}
           currentUserId={currentUserId}
           onDayClick={goToDay}
           onEditEvent={e => setEditModal(e)}
@@ -827,6 +974,8 @@ export default function CalendarSection({ session }) {
           shifts={shifts}
           showShifts={showShifts && isRosyFamily}
           dbEvents={filteredEvents}
+          payments={filteredPayments}
+          onOpenPayment={setPayModal}
           currentUserId={currentUserId}
           onDayClick={goToDay}
           onEditEvent={e => setEditModal(e)}
@@ -838,6 +987,8 @@ export default function CalendarSection({ session }) {
           shifts={shifts}
           showShifts={showShifts && isRosyFamily}
           dbEvents={filteredEvents}
+          payments={filteredPayments}
+          onOpenPayment={setPayModal}
           currentUserId={currentUserId}
           onAddEvent={() => setAddModal(currentDate)}
           onEditEvent={e => setEditModal(e)}
@@ -859,6 +1010,13 @@ export default function CalendarSection({ session }) {
           onClose={() => setEditModal(null)}
           onSaved={fetchEvents}
           onDeleted={deleteEvent}
+        />
+      )}
+      {payModal && (
+        <PaymentDetailModal
+          payment={payModal}
+          isOwner={payModal.user_id === currentUserId}
+          onClose={() => setPayModal(null)}
         />
       )}
     </div>
