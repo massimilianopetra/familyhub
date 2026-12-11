@@ -268,15 +268,23 @@ export default function PaymentsScreen({ user }) {
   // ── Derived values ────────────────────────────────────────────────────────
   const filtered = onlyMine ? payments.filter(p => p.user_id === user.id) : payments
 
-  // Da pagare/incassare in evidenza prima di tutto (is_paid = false), poi i
-  // già confermati — dentro ciascuno dei due gruppi, ordine cronologico
-  // decrescente per data di inserimento (created_at): il movimento aggiunto
-  // più di recente resta in cima. Scartato l'ordinamento per due_date/paid_at
-  // come unico criterio perché mischia date future (scadenze) e passate
-  // (pagamenti) — "più recente" non ha lo stesso significato per le due,
-  // mentre created_at è univoco per ogni riga.
+  // Da pagare/incassare prima (is_paid = false), poi i già confermati. Dentro
+  // ciascun gruppo, data più avanti nel tempo in cima: per i da pagare la
+  // scadenza (due_date, o next_due_date per i ricorrenti), per i pagati la
+  // data di pagamento (paid_at). Le righe senza data vanno in fondo al loro
+  // gruppo; a parità di data decide created_at (più recente prima).
+  const sortDate = p => {
+    const ref = p.is_paid ? p.paid_at : (p.due_date || p.next_due_date)
+    return ref ? new Date(ref).getTime() : null
+  }
   const sorted = [...filtered].sort((a, b) => {
     if (a.is_paid !== b.is_paid) return a.is_paid ? 1 : -1
+    const da = sortDate(a), db = sortDate(b)
+    if (da !== db) {
+      if (da === null) return 1
+      if (db === null) return -1
+      return db - da
+    }
     return new Date(b.created_at) - new Date(a.created_at)
   })
 
